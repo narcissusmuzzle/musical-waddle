@@ -1,0 +1,57 @@
+name: Build watch app (Zepp OS)
+# Собирает приложение для Amazfit Bip Max и делает QR-коды для установки через приложение Zepp.
+# Запускается при каждой загрузке файлов в репозиторий и вручную (Actions -> Run workflow).
+# Gradle здесь не нужен: это не Android-проект. Если в Actions видна ошибка про gradle/assembleRelease —
+# это старый workflow из другого проекта: удалите его файл из .github/workflows.
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: zepp-build
+  cancel-in-progress: false
+jobs:
+  zepp:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 20 }
+      # Находим папку проекта (где лежит app.json): в корне репозитория или во вложенной папке,
+      # если архив загрузили вместе с папкой Ration-watch-1.0.0.
+      - name: Найти папку проекта
+        id: proj
+        run: |
+          f=$(find . -name app.json -not -path '*/node_modules/*' -not -path './.git/*' | head -n 1)
+          if [ -z "$f" ]; then echo "app.json не найден"; exit 1; fi
+          d=$(dirname "$f")
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+          echo "Проект: $d"
+      # zeus-cli нельзя ставить как зависимость проекта (падает с "Cannot find module 'zeppos-app-utils'"),
+      # поэтому ставим его глобально, а `npm run build` вызывает его из PATH.
+      - name: Установка zeus-cli глобально
+        run: npm install -g @zeppos/zeus-cli@1.9.3
+      # check-urls выключен намеренно: до включения Pages в настройках адреса ещё не открываются, и сборка не должна из-за этого падать.
+      - name: Сборка, пакеты и QR-коды
+        id: pack
+        uses: nailujx86/zeppos-release-action@v1
+        with:
+          working-directory: ${{ steps.proj.outputs.dir }}
+          publish-pages: true
+          publish-release: true
+      - name: Где QR-код
+        if: success()
+        run: |
+          echo "### Установка по QR" >> "$GITHUB_STEP_SUMMARY"
+          echo "1. Settings -> Pages -> Deploy from a branch -> gh-pages, / (root), Save (один раз)." >> "$GITHUB_STEP_SUMMARY"
+          echo "2. Подождать минуту, открыть https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/ и отсканировать QR в приложении Zepp." >> "$GITHUB_STEP_SUMMARY"
+      - name: Сохранить файлы сборки
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ration-watch-build
+          path: |
+            **/dist/*.zab
+            **/zepp-site/**
+          if-no-files-found: warn
